@@ -1,5 +1,3 @@
-"""Mock/scripted test suite exercising chat(), ToolGateway, invariants, and problem.md attack evals."""
-
 from __future__ import annotations
 
 import asyncio

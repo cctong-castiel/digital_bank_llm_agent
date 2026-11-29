@@ -37,6 +37,16 @@ else:
 
 
 def _sanitize_response_content(content: object, guardrail: Guardrails) -> object:
+    """
+    Sanitize text or block elements in LLM response content using guardrails.
+
+    Args:
+        content object: The response content from the model
+        guardrail Guardrails: The guardrails instance for output sanitization
+
+    Return:
+        object: Sanitized content with secrets and PII redacted
+    """
     if isinstance(content, str) and content:
         return guardrail.run_output_guardrails(text=content)
     if isinstance(content, list):
@@ -59,6 +69,18 @@ async def call_model(
     *,
     store: BaseStore,
 ):
+    """
+    Invoke the LLM model with system prompt, long/short-term memory, and session tools.
+
+    Args:
+        state AgentState: The current agent state with conversation messages
+        config RunnableConfig: Configuration containing user_id, tools, and model settings
+        output_guardrail Guardrails | None: Optional guardrails instance to sanitize response
+        store BaseStore: Store for retrieving long-term user memories
+
+    Return:
+        dict: Updated state dictionary containing the generated assistant message
+    """
     guardrail = output_guardrail or Guardrails()
     # [LONG-TERM MEMORY - READ] Recall durable user facts across all threads
     user_id = config["configurable"]["user_id"]

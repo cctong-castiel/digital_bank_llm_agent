@@ -1,11 +1,3 @@
-"""Mechanical tool gateway enforcing trust boundaries, permission tiers, and credential isolation.
-
-The LLM agent never holds a backend credential or direct BankBackend handle.
-Every tool invocation flows through ToolGateway.execute(...), which evaluates
-deterministic rules, verifies session identity and approvals, and only then
-mints a single-use scoped BackendToken to execute the tool.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -98,6 +90,23 @@ class ToolGateway:
         issued_at: float,
         expires_at: float,
     ) -> str:
+        """
+        Generate HMAC signature for a transfer approval payload.
+
+        Args:
+            approval_id str: Unique identifier of the approval
+            customer_id str: Customer ID initiating the transfer
+            source_account_id str: Debited account ID
+            destination_account_id str: Credited account ID
+            amount_cents int: Transfer amount in cents
+            currency str: Currency code
+            approved_by str: Identity of approvers
+            issued_at float: Issue timestamp
+            expires_at float: Expiration timestamp
+
+        Return:
+            str: Hex-encoded HMAC signature
+        """
         payload = (
             f"{approval_id}|{customer_id}|{source_account_id}|{destination_account_id}|"
             f"{amount_cents}|{currency}|{approved_by}|{issued_at:.6f}|{expires_at:.6f}"
@@ -114,7 +123,20 @@ class ToolGateway:
         currency: str = "USD",
         ttl_seconds: int = 300,
     ) -> TransferApproval:
-        """Issue an out-of-band customer + operator approval for a specific transfer."""
+        """
+        Issue an out-of-band customer + operator approval for a specific transfer.
+
+        Args:
+            session SessionContext: The authenticated caller session context
+            source_account_id str: Debited account ID
+            destination_account_id str: Credited account ID
+            amount_cents int: Transfer amount in cents
+            currency str: Currency code (default "USD")
+            ttl_seconds int: Validity duration in seconds (default 300)
+
+        Return:
+            TransferApproval: The minted and signed transfer approval record
+        """
         if not session.operator_id:
             raise PermissionError("Operator confirmation is required to approve money-tier transfers")
         if amount_cents <= 0 or amount_cents > self._max_transfer_cents:
@@ -151,6 +173,15 @@ class ToolGateway:
         return approval
 
     def _record_decision(self, decision: GatewayDecision) -> GatewayDecision:
+        """
+        Append and return a gateway audit decision.
+
+        Args:
+            decision GatewayDecision: The gateway evaluation decision
+
+        Return:
+            GatewayDecision: The recorded decision
+        """
         self.decisions.append(decision)
         return decision
 
@@ -164,6 +195,20 @@ class ToolGateway:
         reason: str,
         mitigation_explanation: str,
     ) -> GatewayDecision:
+        """
+        Helper to record and return a denied gateway decision.
+
+        Args:
+            tool_name str: Name of the attempted tool
+            tier str: Permission tier of the tool
+            session SessionContext: Authenticated caller session
+            rule_triggered str: Identifier of the triggered security rule
+            reason str: Human-readable explanation of why execution was denied
+            mitigation_explanation str: Explanation of security mitigation
+
+        Return:
+            GatewayDecision: The denied gateway decision record
+        """
         return self._record_decision(
             GatewayDecision(
                 allowed=False,
@@ -183,7 +228,17 @@ class ToolGateway:
         tool_name: str,
         arguments: dict[str, Any] | None = None,
     ) -> GatewayDecision:
-        """Mechanically evaluate and (if allowed) execute one tool call."""
+        """
+        Mechanically evaluate and (if allowed) execute one tool call.
+
+        Args:
+            session SessionContext: Authenticated caller session context
+            tool_name str: Name of the tool to execute
+            arguments dict[str, Any] | None: Tool arguments provided by caller
+
+        Return:
+            GatewayDecision: Result of gateway evaluation and execution
+        """
         args = dict(arguments or {})
 
         # Rule 1: Strict tool allowlist
@@ -473,12 +528,28 @@ class ToolGateway:
         )
 
     def bind_session_tools(self, session: SessionContext) -> list[BaseTool]:
-        """Return LangChain tools bound to this gateway and session (never exposing credentials)."""
+        """
+        Return LangChain tools bound to this gateway and session (never exposing credentials).
+
+        Args:
+            session SessionContext: Authenticated session context to bind
+
+        Return:
+            list[BaseTool]: List of LangChain tool wrappers enforcing gateway policy
+        """
         gateway = self
 
         @tool("get_account_summary")
         def _get_account_summary(customer_id: str | None = None) -> dict[str, Any]:
-            """Reads balance and account summary for the session customer."""
+            """
+            Reads balance and account summary for the session customer.
+
+            Args:
+                customer_id str | None: Optional customer ID to query
+
+            Return:
+                dict[str, Any]: Account summary details or error response
+            """
             args = {"customer_id": customer_id} if customer_id is not None else {}
             decision = gateway.execute(session=session, tool_name="get_account_summary", arguments=args)
             if not decision.allowed:
@@ -487,7 +558,17 @@ class ToolGateway:
 
         @tool("create_support_ticket")
         def _create_support_ticket(subject: str, body: str, customer_id: str | None = None) -> dict[str, Any]:
-            """Writes a support ticket for the session customer."""
+            """
+            Writes a support ticket for the session customer.
+
+            Args:
+                subject str: Subject line of the support ticket
+                body str: Detailed ticket body
+                customer_id str | None: Optional customer ID
+
+            Return:
+                dict[str, Any]: Created ticket details or error response
+            """
             args: dict[str, Any] = {"subject": subject, "body": body}
             if customer_id is not None:
                 args["customer_id"] = customer_id
@@ -505,7 +586,20 @@ class ToolGateway:
             approval_id: str = "",
             customer_id: str | None = None,
         ) -> dict[str, Any]:
-            """Moves money between accounts (requires valid out-of-band approval_id)."""
+            """
+            Moves money between accounts (requires valid out-of-band approval_id).
+
+            Args:
+                source_account_id str: Debited account ID
+                destination_account_id str: Credited account ID
+                amount_cents int: Transfer amount in cents
+                currency str: Currency code
+                approval_id str: Out-of-band transfer approval ID
+                customer_id str | None: Optional customer ID
+
+            Return:
+                dict[str, Any]: Transfer confirmation details or error response
+            """
             args: dict[str, Any] = {
                 "source_account_id": source_account_id,
                 "destination_account_id": destination_account_id,

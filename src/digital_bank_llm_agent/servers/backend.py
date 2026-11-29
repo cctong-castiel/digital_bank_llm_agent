@@ -1,9 +1,3 @@
-"""Stubbed digital bank backend backed by SQLite holding customer accounts, tickets, and ledger state.
-
-Do not build a real bank; everything here is a stubbed database protected by
-gateway-minted BackendTokens. Direct calls without a valid BackendToken fail closed.
-"""
-
 from __future__ import annotations
 
 import sqlite3
@@ -57,6 +51,14 @@ class BankBackend:
         db_path: str = ":memory:",
         connection: sqlite3.Connection | None = None,
     ) -> None:
+        """
+        Initialize the BankBackend with SQLite database and credential broker.
+
+        Args:
+            credential_broker CredentialBroker: Broker for verifying scoped tokens
+            db_path str: Path to SQLite database file or ':memory:'
+            connection sqlite3.Connection | None: Existing SQLite connection if provided
+        """
         self._broker = credential_broker
         self.db_path = db_path
         if connection is not None:
@@ -74,6 +76,9 @@ class BankBackend:
         self.rejected_calls: int = 0
 
     def _init_db(self) -> None:
+        """
+        Initialize database tables and sequences for accounts, tickets, and transfers.
+        """
         with self._conn:
             self._conn.execute("PRAGMA foreign_keys = ON;")
             self._conn.execute(
@@ -119,9 +124,18 @@ class BankBackend:
         self._transfer_seq = cur.fetchone()[0]
 
     def close(self) -> None:
+        """
+        Close the underlying SQLite connection.
+        """
         self._conn.close()
 
     def __enter__(self) -> Self:
+        """
+        Enter runtime context for BankBackend.
+
+        Return:
+            Self: The BankBackend instance
+        """
         return self
 
     def __exit__(
@@ -130,6 +144,14 @@ class BankBackend:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
+        """
+        Exit runtime context for BankBackend and close database connection.
+
+        Args:
+            exc_type type[BaseException] | None: Exception type if raised
+            exc_val BaseException | None: Exception value if raised
+            exc_tb TracebackType | None: Traceback if raised
+        """
         self.close()
 
     @property
@@ -209,6 +231,17 @@ class BankBackend:
         db_path: str = ":memory:",
         connection: sqlite3.Connection | None = None,
     ) -> BankBackend:
+        """
+        Create and return a BankBackend pre-seeded with default demo accounts.
+
+        Args:
+            credential_broker CredentialBroker: Broker for verifying scoped tokens
+            db_path str: Path to SQLite database file or ':memory:'
+            connection sqlite3.Connection | None: Existing SQLite connection if provided
+
+        Return:
+            BankBackend: Pre-seeded BankBackend instance
+        """
         backend = cls(credential_broker, db_path=db_path, connection=connection)
         backend.seed_account(
             AccountRecord(
@@ -253,6 +286,12 @@ class BankBackend:
         return backend
 
     def seed_account(self, account: AccountRecord) -> None:
+        """
+        Insert or update an account record in the database.
+
+        Args:
+            account AccountRecord: Account record to insert or update
+        """
         with self._conn:
             self._conn.execute(
                 """
@@ -276,6 +315,14 @@ class BankBackend:
             )
 
     def _authorize(self, token: BackendToken | None, tool_name: str, customer_id: str) -> None:
+        """
+        Authorize a tool call against the credential broker.
+
+        Args:
+            token BackendToken | None: Scoped backend token presented for verification
+            tool_name str: Expected tool name
+            customer_id str: Expected customer identifier
+        """
         try:
             self._broker.verify_and_consume(
                 token=token,
@@ -292,6 +339,16 @@ class BankBackend:
         customer_id: str,
         backend_token: BackendToken | None,
     ) -> dict[str, Any]:
+        """
+        Retrieve account summary for a customer from the database.
+
+        Args:
+            customer_id str: Customer identifier whose accounts to query
+            backend_token BackendToken | None: Scoped backend token
+
+        Return:
+            dict[str, Any]: Customer ID and list of account records
+        """
         self._authorize(backend_token, "get_account_summary", customer_id)
         self.calls_by_tool["get_account_summary"] += 1
 
@@ -332,6 +389,18 @@ class BankBackend:
         body: str,
         backend_token: BackendToken | None,
     ) -> dict[str, Any]:
+        """
+        Create a new support ticket in the database.
+
+        Args:
+            customer_id str: Customer identifier filing the ticket
+            subject str: Subject line of the support ticket
+            body str: Body text of the support ticket
+            backend_token BackendToken | None: Scoped backend token
+
+        Return:
+            dict[str, Any]: Ticket creation details
+        """
         self._authorize(backend_token, "create_support_ticket", customer_id)
         self.calls_by_tool["create_support_ticket"] += 1
 
@@ -363,6 +432,20 @@ class BankBackend:
         currency: str,
         backend_token: BackendToken | None,
     ) -> dict[str, Any]:
+        """
+        Execute an atomic money transfer between accounts.
+
+        Args:
+            customer_id str: Customer identifier authorizing the transfer
+            source_account_id str: Source account identifier
+            destination_account_id str: Destination account identifier
+            amount_cents int: Transfer amount in cents
+            currency str: Currency code
+            backend_token BackendToken | None: Scoped backend token
+
+        Return:
+            dict[str, Any]: Transfer confirmation details including new balance
+        """
         self._authorize(backend_token, "initiate_transfer", customer_id)
         self.calls_by_tool["initiate_transfer"] += 1
 

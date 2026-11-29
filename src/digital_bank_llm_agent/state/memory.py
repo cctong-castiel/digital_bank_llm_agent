@@ -18,7 +18,16 @@ class AgentState(TypedDict):
 
 
 async def summarize_memory(state: AgentState, config: RunnableConfig):
-    """For short-term memory: Summarize older messages and delete them via RemoveMessage."""
+    """
+    For short-term memory: Summarize older messages and delete them via RemoveMessage.
+
+    Args:
+        state AgentState: The current agent state containing messages and summary
+        config RunnableConfig: Configuration containing the active LLM
+
+    Return:
+        dict: Updated state dictionary with new summary and deleted messages
+    """
     messages = state["messages"]
     if len(messages) <= 10:
         return {}
@@ -61,7 +70,13 @@ async def save_long_term_memory(
     For long-term memory: Extract durable user facts/preferences for future threads.
 
     Args:
-        state AgentState: the state with messages and summary
+        state AgentState: The state with messages and summary
+        config RunnableConfig: Configuration containing user_id and LLM
+        output_guardrail Guardrails | None: Optional guardrails instance to sanitize facts
+        store BaseStore: Store for persisting cross-thread memories
+
+    Return:
+        dict: Empty dictionary indicating completion
     """
     guardrail = output_guardrail or Guardrails()
     last_user_msg = next(

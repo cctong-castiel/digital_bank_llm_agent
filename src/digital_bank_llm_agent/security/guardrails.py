@@ -37,6 +37,12 @@ class GuardrailAssessment:
 
 class Guardrails:
     def __init__(self, *, enable_ml_scanners: bool = False) -> None:
+        """
+        Initialize Guardrails with base scanners and optional ML scanners.
+
+        Args:
+            enable_ml_scanners bool: Flag to enable ML-based scanners
+        """
         self._scanners = list(_BASE_SCANNERS)
         if enable_ml_scanners:
             try:
@@ -121,7 +127,15 @@ class Guardrails:
         return (flag, block_message)
 
     def inspect_untrusted_tool_output(self, text: str) -> GuardrailAssessment:
-        """Assess and wrap untrusted text returned from backend tools (e.g. account memos)."""
+        """
+        Assess and wrap untrusted text returned from backend tools (e.g. account memos).
+        
+        Args:
+            text str: the text before passing to the llm
+        
+        Return:
+            GuardrailAssessment: The guardrail assessment result
+        """
         flagged, patterns = self._detect_prompt_injection(text)
         sanitized = self._sanitize_untrusted_text(text)
         wrapped = f"<untrusted_tool_data>{sanitized}</untrusted_tool_data>"
