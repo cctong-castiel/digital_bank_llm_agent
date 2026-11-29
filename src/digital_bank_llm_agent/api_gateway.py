@@ -2,6 +2,8 @@ import os
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
 from digital_bank_llm_agent.main import chat
@@ -12,7 +14,52 @@ from digital_bank_llm_agent.security import (
 )
 from digital_bank_llm_agent.servers.backend import BankBackend
 
-app = FastAPI(title="Digital Bank Agentic AI Service", version="1.0.0")
+ENV = os.getenv("ENV", "development").strip().lower()
+IS_PROD = ENV == "production"
+
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+    if h.strip()
+]
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "ALLOWED_ORIGINS",
+        "" if IS_PROD else "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if o.strip()
+]
+
+# Request size & rate limits
+MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", str(64 * 1024)))  # 64 KB
+RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "20"))
+RATE_LIMIT_WINDOW_SEC = int(os.getenv("RATE_LIMIT_WINDOW_SEC", "60"))
+
+# Agentic loop controls
+MAX_TURNS_PER_THREAD = int(os.getenv("MAX_TURNS_PER_THREAD", "30"))
+MAX_TOOL_CALLS_PER_TURN = int(os.getenv("MAX_TOOL_CALLS_PER_TURN", "8"))
+MAX_TOOL_CALLS_PER_THREAD = int(os.getenv("MAX_TOOL_CALLS_PER_THREAD", "40"))
+AGENT_EXECUTION_TIMEOUT_SEC = float(os.getenv("AGENT_EXECUTION_TIMEOUT_SEC", "45.0"))
+
+app = FastAPI(
+    title="Digital Bank Agentic AI Service",
+    version="1.0.0",
+    docs_url=None if IS_PROD else "/docs",
+    redoc_url=None if IS_PROD else "/redoc",
+    openapi_url=None if IS_PROD else "/openapi.json",
+)
+
+# app.add_middleware(MaxRequestSizeMiddleware, max_bytes=MAX_REQUEST_BYTES)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=bool(ALLOWED_ORIGINS) and "*" not in ALLOWED_ORIGINS,
+    allow_methods=["POST", "GET"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    max_age=600,
+)
 
 class AgentRequest(BaseModel):
     message: str = Field(description="The user input prompt")
