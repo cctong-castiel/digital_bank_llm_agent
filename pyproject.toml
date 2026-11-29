@@ -7,7 +7,10 @@ authors = [
     { name = "cctong-castiel", email = "castieltong@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "langgraph>=1.2.24",
+    "llm-guard>=0.3.16",
+]
 
 [project.scripts]
 digital-bank-llm-agent = "digital_bank_llm_agent:main"
