@@ -9,12 +9,15 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "accelerate>=1.16.0",
+    "fastapi>=0.165.0",
+    "langchain-google-genai>=4.5.3",
     "langchain-openai>=1.8.5",
     "langgraph>=1.2.24",
     "llm-guard>=0.3.16",
     "openai>=3.60.0",
     "python-dotenv>=1.2.4",
     "transformers[torch]>=4.51.3",
+    "uvicorn>=0.55.0",
 ]
 
 [project.scripts]

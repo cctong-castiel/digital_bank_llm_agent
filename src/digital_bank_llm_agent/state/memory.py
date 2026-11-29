@@ -10,21 +10,15 @@ from langgraph.graph.message import add_messages
 from langgraph.store.base import BaseStore
 
 from digital_bank_llm_agent.security import Guardrails
-from digital_bank_llm_agent.settings import summarizer
-from digital_bank_llm_agent.agent import llm
 
 
 class AgentState(TypedDict):
     messages: Annotated[list, add_messages]
     summary: str
 
-def summarize_memory(state: AgentState):
-    '''
-    For short-term memory: Summarize older messages and delete them via RemoveMessage
 
-    Args:
-        state AgentState: the state with messages and summary
-    '''
+async def summarize_memory(state: AgentState, config: RunnableConfig):
+    """For short-term memory: Summarize older messages and delete them via RemoveMessage."""
     messages = state["messages"]
     if len(messages) <= 10:
         return {}
@@ -42,21 +36,34 @@ def summarize_memory(state: AgentState):
         f"Existing summary: {existing_summary or 'None'}\n"
         f"Extend this summary in 2 concise lines using these older messages:\n{old}"
     )
-    # use llm to run summarization
-    summarized_result = summarizer(summary_prompt, max_length=200, min_length=100)
-    new_summary = summarized_result[0]["summary_text"]
+
+    active_llm = config.get("configurable", {}).get("llm")
+    if active_llm is None:
+        from digital_bank_llm_agent.agent import llm as default_llm
+
+        active_llm = default_llm
+
+    summary_response = await active_llm.ainvoke(summary_prompt)
+    new_summary = summary_response.text.strip() if hasattr(summary_response, "text") else str(summary_response.content)
 
     # With add_messages reducer, old messages must be explicitly deleted using RemoveMessage
     delete_messages = [RemoveMessage(id=m.id) for m in old if m.id is not None]
     return {"summary": new_summary, "messages": delete_messages}
 
-async def save_long_term_memory(state: AgentState, config: RunnableConfig, output_guardrail: Guardrails, *, store: BaseStore):
-    '''
+async def save_long_term_memory(
+    state: AgentState,
+    config: RunnableConfig,
+    output_guardrail: Guardrails | None = None,
+    *,
+    store: BaseStore,
+):
+    """
     For long-term memory: Extract durable user facts/preferences for future threads.
 
     Args:
         state AgentState: the state with messages and summary
-    '''
+    """
+    guardrail = output_guardrail or Guardrails()
     last_user_msg = next(
         (m.content for m in reversed(state["messages"]) if isinstance(m, HumanMessage)),
         None,
@@ -64,17 +71,25 @@ async def save_long_term_memory(state: AgentState, config: RunnableConfig, outpu
     if not last_user_msg:
         return {}
 
+    configurable = config.get("configurable", {})
+    active_llm = configurable.get("llm")
+    if active_llm is None:
+        from digital_bank_llm_agent.agent import llm as default_llm
+
+        active_llm = default_llm
+
     # [LLM CALL - MEMORY EXTRACTION]
-    extracted = await llm.ainvoke(
+    extraction_response = await active_llm.ainvoke(
         "Extract any durable user preference or fact (e.g., city, stack, role) in 1 short sentence, "
         f"or reply NONE if nothing worth remembering long-term:\n{last_user_msg}"
-    ).content.strip()
+    )
+    extracted = extraction_response.text.strip() if hasattr(extraction_response, "text") else ""
 
     if extracted and extracted.upper() != "NONE":
         user_id = config["configurable"]["user_id"]
 
         # output guardrail
-        safe_fact = output_guardrail(extracted)
+        safe_fact = guardrail.run_output_guardrails(text=extracted)
         store.put(("memories", user_id), str(uuid.uuid4()), {"text": safe_fact})
 
     return {}

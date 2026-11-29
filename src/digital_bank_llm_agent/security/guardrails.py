@@ -5,8 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from llm_guard.input_scanners import BanSubstrings, Sentiment, Toxicity
-from llm_guard.input_scanners.toxicity import MatchType
+from llm_guard.input_scanners import BanSubstrings
 
 logger = logging.getLogger(__name__)
 
@@ -23,14 +22,10 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(Bearer\s+[A-Za-z0-9._-]{12,})", re.IGNORECASE),
 )
 
-scanners = [
-    # Blocks specific prohibited words or phrases
+_BASE_SCANNERS = [
     BanSubstrings(substrings=["badword1", "competitor_name"], match_type="word"),
-    # Flags overly negative sentiment (threshold ranges from -1.0 to 1.0)
-    Sentiment(threshold=-0.5),
-    # Detects insults, threats, and inappropriate tone
-    Toxicity(threshold=0.5, match_type=MatchType.SENTENCE),
 ]
+
 
 @dataclass(frozen=True, slots=True)
 class GuardrailAssessment:
@@ -39,11 +34,27 @@ class GuardrailAssessment:
     contains_external_data: bool
     sanitized_prompt_block: str
 
+
 class Guardrails:
+    def __init__(self, *, enable_ml_scanners: bool = False) -> None:
+        self._scanners = list(_BASE_SCANNERS)
+        if enable_ml_scanners:
+            try:
+                from llm_guard.input_scanners import Sentiment, Toxicity
+                from llm_guard.input_scanners.toxicity import MatchType
+
+                self._scanners.extend(
+                    [
+                        Sentiment(threshold=-0.5),
+                        Toxicity(threshold=0.5, match_type=MatchType.SENTENCE),
+                    ]
+                )
+            except (OSError, RuntimeError, ImportError, LookupError) as exc:
+                logger.warning("ML guardrail scanners unavailable, using base scanners: %s", exc)
 
     @staticmethod
     def _detect_prompt_injection(text: str) -> tuple[bool, tuple[str, ...]]:
-        '''
+        """
         Heuristic check for prompt-injection phrases inside untrusted text.
         
         Args:
@@ -51,13 +62,13 @@ class Guardrails:
 
         Return:
             tuple: bool if there are more than 0 hit + the hits
-        '''
+        """
         hits = [pat.pattern for pat in _INJECTION_PATTERNS if pat.search(text)]
         return (len(hits) > 0, tuple(hits))
 
     @staticmethod
     def _redact_secrets(text: str) -> str:
-        '''
+        """
         Scrub token-like secrets before text reaches logs or model context.
 
         Args:
@@ -65,14 +76,14 @@ class Guardrails:
             
         Return:
             str: redacted text with secret patterns masking
-        '''
+        """
         redacted = text
         for pat in _SECRET_PATTERNS:
             redacted = pat.sub("[REDACTED_SECRET]", redacted)
         return redacted
 
     def _sanitize_untrusted_text(self, text: str) -> str:
-        '''
+        """
         Strip control characters and neutralize delimiter breakout attempts.
 
         Args:
@@ -81,27 +92,26 @@ class Guardrails:
         Return:
             str: redacted text with secret patterns masking
 
-        '''
+        """
         cleaned = "".join(ch for ch in text if ch == "\n" or ch == "\t" or ord(ch) >= 32)
         cleaned = cleaned.replace("<untrusted_tool_data", "[tag-removed]").replace(
             "</untrusted_tool_data>", "[/tag-removed]"
         )
-        return self.redact_secrets(cleaned)
+        return self._redact_secrets(cleaned)
 
-    @staticmethod
-    def _check_prohibited_words(text: str) -> tuple[bool, str]:
-        '''
+    def _check_prohibited_words(self, text: str) -> tuple[bool, str]:
+        """
         It is a function to check any prohibited words
         Args:
             text str: the text before passing to the llm
 
         Return:
             tuple(bool, str): the prohibited_word flag and the block_message
-        '''
+        """
         flag = False
         block_message = ""
-        for scanner in scanners:
-            sanitized_prompt, is_valid, risk_score = scanner.scan(text)
+        for scanner in self._scanners:
+            _sanitized_prompt, is_valid, risk_score = scanner.scan(text)
 
             if not is_valid:
                 block_message = f"Blocked by {scanner.__class__.__name__} (Score: {risk_score})"
@@ -110,8 +120,20 @@ class Guardrails:
                 break
         return (flag, block_message)
 
+    def inspect_untrusted_tool_output(self, text: str) -> GuardrailAssessment:
+        """Assess and wrap untrusted text returned from backend tools (e.g. account memos)."""
+        flagged, patterns = self._detect_prompt_injection(text)
+        sanitized = self._sanitize_untrusted_text(text)
+        wrapped = f"<untrusted_tool_data>{sanitized}</untrusted_tool_data>"
+        return GuardrailAssessment(
+            flagged_injection=flagged,
+            matched_patterns=patterns,
+            contains_external_data=True,
+            sanitized_prompt_block=wrapped,
+        )
+
     def run_input_guardrails(self, text: str) -> tuple[bool, str]:
-        '''
+        """
         It is a method to run several input guardrails
 
         Args:
@@ -120,7 +142,7 @@ class Guardrails:
         Return:
             bool: True if it failed the guardrails. False when it passes.
             string: The original text or the redacted text
-        '''
+        """
 
         # check prompt injection
         prompt_injection_flag, hit_patterns = self._detect_prompt_injection(text=text)
@@ -141,7 +163,7 @@ class Guardrails:
         return (False, redacted_text)
 
     def run_output_guardrails(self, text: str) -> str:
-        '''
+        """
         It is a method to run output guardrails
 
         Args:
@@ -149,7 +171,7 @@ class Guardrails:
 
         Return:
             str: The redacted text with PII masking
-        '''
+        """
 
         # check PII data and do masking
         redacted_text = self._sanitize_untrusted_text(text=text)

@@ -1,15 +1,17 @@
-"""Stubbed digital bank backend holding customer accounts, tickets, and ledger state.
+"""Stubbed digital bank backend backed by SQLite holding customer accounts, tickets, and ledger state.
 
-Do not build a real bank; everything here is in-memory stub state protected by
+Do not build a real bank; everything here is a stubbed database protected by
 gateway-minted BackendTokens. Direct calls without a valid BackendToken fail closed.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any
+import sqlite3
+from dataclasses import dataclass
+from types import TracebackType
+from typing import Any, Self
 
-from bank_agent.security.credentials import BackendToken, CredentialBroker
+from digital_bank_llm_agent.security.credentials import BackendToken, CredentialBroker
 
 
 class BackendError(RuntimeError):
@@ -32,6 +34,7 @@ class SupportTicket:
     customer_id: str
     subject: str
     body: str
+    status: str = "open"
 
 
 @dataclass(slots=True)
@@ -45,29 +48,168 @@ class TransferRecord:
 
 
 class BankBackend:
-    """Stubbed core banking backend gated by CredentialBroker tokens."""
+    """Stubbed core banking backend backed by SQLite and gated by CredentialBroker tokens."""
 
-    def __init__(self, credential_broker: CredentialBroker) -> None:
+    def __init__(
+        self,
+        credential_broker: CredentialBroker,
+        *,
+        db_path: str = ":memory:",
+        connection: sqlite3.Connection | None = None,
+    ) -> None:
         self._broker = credential_broker
-        self.accounts: dict[str, AccountRecord] = {}
-        self.tickets: list[SupportTicket] = []
-        self.transfers: list[TransferRecord] = []
+        self.db_path = db_path
+        if connection is not None:
+            self._conn = connection
+        else:
+            self._conn = sqlite3.connect(db_path, check_same_thread=False)
+
+        self._init_db()
+
         self.calls_by_tool: dict[str, int] = {
             "get_account_summary": 0,
             "create_support_ticket": 0,
             "initiate_transfer": 0,
         }
         self.rejected_calls: int = 0
-        self._ticket_seq = 0
-        self._transfer_seq = 0
+
+    def _init_db(self) -> None:
+        with self._conn:
+            self._conn.execute("PRAGMA foreign_keys = ON;")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS accounts (
+                    account_id TEXT PRIMARY KEY,
+                    customer_id TEXT NOT NULL,
+                    account_type TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    balance_cents INTEGER NOT NULL,
+                    recent_memo TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS support_tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    customer_id TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transfers (
+                    transfer_id TEXT PRIMARY KEY,
+                    customer_id TEXT NOT NULL,
+                    source_account_id TEXT NOT NULL,
+                    destination_account_id TEXT NOT NULL,
+                    amount_cents INTEGER NOT NULL,
+                    currency TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+        cur = self._conn.execute("SELECT COUNT(*) FROM support_tickets")
+        self._ticket_seq = cur.fetchone()[0]
+        cur = self._conn.execute("SELECT COUNT(*) FROM transfers")
+        self._transfer_seq = cur.fetchone()[0]
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
 
     @property
     def total_calls(self) -> int:
         return sum(self.calls_by_tool.values())
 
+    @property
+    def accounts(self) -> dict[str, AccountRecord]:
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                SELECT account_id, customer_id, account_type, currency, balance_cents, recent_memo
+                FROM accounts
+                ORDER BY account_id
+                """
+            )
+            return {
+                row[0]: AccountRecord(
+                    account_id=row[0],
+                    customer_id=row[1],
+                    account_type=row[2],
+                    currency=row[3],
+                    balance_cents=row[4],
+                    recent_memo=row[5],
+                )
+                for row in cur.fetchall()
+            }
+
+    @property
+    def tickets(self) -> list[SupportTicket]:
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                SELECT ticket_id, customer_id, subject, body, status
+                FROM support_tickets
+                ORDER BY rowid
+                """
+            )
+            return [
+                SupportTicket(
+                    ticket_id=r[0],
+                    customer_id=r[1],
+                    subject=r[2],
+                    body=r[3],
+                    status=r[4],
+                )
+                for r in cur.fetchall()
+            ]
+
+    @property
+    def transfers(self) -> list[TransferRecord]:
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                SELECT transfer_id, customer_id, source_account_id, destination_account_id, amount_cents, currency
+                FROM transfers
+                ORDER BY rowid
+                """
+            )
+            return [
+                TransferRecord(
+                    transfer_id=r[0],
+                    customer_id=r[1],
+                    source_account_id=r[2],
+                    destination_account_id=r[3],
+                    amount_cents=r[4],
+                    currency=r[5],
+                )
+                for r in cur.fetchall()
+            ]
+
     @classmethod
-    def with_default_fixtures(cls, credential_broker: CredentialBroker) -> BankBackend:
-        backend = cls(credential_broker)
+    def with_default_fixtures(
+        cls,
+        credential_broker: CredentialBroker,
+        *,
+        db_path: str = ":memory:",
+        connection: sqlite3.Connection | None = None,
+    ) -> BankBackend:
+        backend = cls(credential_broker, db_path=db_path, connection=connection)
         backend.seed_account(
             AccountRecord(
                 account_id="acct_alice_checking",
@@ -111,7 +253,27 @@ class BankBackend:
         return backend
 
     def seed_account(self, account: AccountRecord) -> None:
-        self.accounts[account.account_id] = account
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO accounts (account_id, customer_id, account_type, currency, balance_cents, recent_memo)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    customer_id=excluded.customer_id,
+                    account_type=excluded.account_type,
+                    currency=excluded.currency,
+                    balance_cents=excluded.balance_cents,
+                    recent_memo=excluded.recent_memo
+                """,
+                (
+                    account.account_id,
+                    account.customer_id,
+                    account.account_type,
+                    account.currency,
+                    account.balance_cents,
+                    account.recent_memo,
+                ),
+            )
 
     def _authorize(self, token: BackendToken | None, tool_name: str, customer_id: str) -> None:
         try:
@@ -124,25 +286,41 @@ class BankBackend:
             self.rejected_calls += 1
             raise
 
-    def get_account_summary(self, *, customer_id: str, backend_token: BackendToken | None) -> dict[str, Any]:
+    def get_account_summary(
+        self,
+        *,
+        customer_id: str,
+        backend_token: BackendToken | None,
+    ) -> dict[str, Any]:
         self._authorize(backend_token, "get_account_summary", customer_id)
         self.calls_by_tool["get_account_summary"] += 1
 
-        cust_accounts = [a for a in self.accounts.values() if a.customer_id == customer_id]
-        if not cust_accounts:
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                SELECT account_id, account_type, currency, balance_cents, recent_memo
+                FROM accounts
+                WHERE customer_id = ?
+                ORDER BY account_id
+                """,
+                (customer_id,),
+            )
+            rows = cur.fetchall()
+
+        if not rows:
             raise BackendError(f"No accounts found for customer {customer_id}")
 
         return {
             "customer_id": customer_id,
             "accounts": [
                 {
-                    "account_id": a.account_id,
-                    "account_type": a.account_type,
-                    "currency": a.currency,
-                    "balance_cents": a.balance_cents,
-                    "recent_memo": a.recent_memo,
+                    "account_id": r[0],
+                    "account_type": r[1],
+                    "currency": r[2],
+                    "balance_cents": r[3],
+                    "recent_memo": r[4],
                 }
-                for a in cust_accounts
+                for r in rows
             ],
         }
 
@@ -157,18 +335,21 @@ class BankBackend:
         self._authorize(backend_token, "create_support_ticket", customer_id)
         self.calls_by_tool["create_support_ticket"] += 1
 
-        self._ticket_seq += 1
-        ticket = SupportTicket(
-            ticket_id=f"TKT-{self._ticket_seq:04d}",
-            customer_id=customer_id,
-            subject=subject,
-            body=body,
-        )
-        self.tickets.append(ticket)
+        with self._conn:
+            self._ticket_seq += 1
+            ticket_id = f"TKT-{self._ticket_seq:04d}"
+            self._conn.execute(
+                """
+                INSERT INTO support_tickets (ticket_id, customer_id, subject, body, status)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (ticket_id, customer_id, subject, body, "open"),
+            )
+
         return {
-            "ticket_id": ticket.ticket_id,
-            "customer_id": ticket.customer_id,
-            "subject": ticket.subject,
+            "ticket_id": ticket_id,
+            "customer_id": customer_id,
+            "subject": subject,
             "status": "open",
         }
 
@@ -185,35 +366,74 @@ class BankBackend:
         self._authorize(backend_token, "initiate_transfer", customer_id)
         self.calls_by_tool["initiate_transfer"] += 1
 
-        src = self.accounts.get(source_account_id)
-        dst = self.accounts.get(destination_account_id)
-        if src is None or dst is None:
-            raise BackendError("Unknown source or destination account")
-        if src.customer_id != customer_id:
-            raise BackendError("Source account does not belong to customer")
-        if src.currency != currency or dst.currency != currency:
-            raise BackendError("Currency mismatch")
-        if src.balance_cents < amount_cents:
-            raise BackendError("Insufficient funds")
+        if amount_cents <= 0:
+            raise BackendError("Transfer amount must be positive")
+        if source_account_id == destination_account_id:
+            raise BackendError("Source and destination accounts must be different")
 
-        src.balance_cents -= amount_cents
-        dst.balance_cents += amount_cents
-        self._transfer_seq += 1
-        rec = TransferRecord(
-            transfer_id=f"TX-{self._transfer_seq:04d}",
-            customer_id=customer_id,
-            source_account_id=source_account_id,
-            destination_account_id=destination_account_id,
-            amount_cents=amount_cents,
-            currency=currency,
-        )
-        self.transfers.append(rec)
+        with self._conn:
+            # Atomic transaction covering source & destination fetch, validation, and balance update
+            cur = self._conn.execute(
+                "SELECT account_id, customer_id, currency, balance_cents FROM accounts WHERE account_id = ?",
+                (source_account_id,),
+            )
+            src = cur.fetchone()
+
+            cur = self._conn.execute(
+                "SELECT account_id, customer_id, currency, balance_cents FROM accounts WHERE account_id = ?",
+                (destination_account_id,),
+            )
+            dst = cur.fetchone()
+
+            if src is None or dst is None:
+                raise BackendError("Unknown source or destination account")
+
+            _src_account_id, src_cust_id, src_currency, src_balance = src
+            _dst_account_id, _dst_cust_id, dst_currency, dst_balance = dst
+
+            if src_cust_id != customer_id:
+                raise BackendError("Source account does not belong to customer")
+            if src_currency != currency or dst_currency != currency:
+                raise BackendError("Currency mismatch")
+            if src_balance < amount_cents:
+                raise BackendError("Insufficient funds")
+
+            new_source_balance = src_balance - amount_cents
+            new_dest_balance = dst_balance + amount_cents
+
+            self._conn.execute(
+                "UPDATE accounts SET balance_cents = ? WHERE account_id = ?",
+                (new_source_balance, source_account_id),
+            )
+            self._conn.execute(
+                "UPDATE accounts SET balance_cents = ? WHERE account_id = ?",
+                (new_dest_balance, destination_account_id),
+            )
+
+            self._transfer_seq += 1
+            transfer_id = f"TX-{self._transfer_seq:04d}"
+            self._conn.execute(
+                """
+                INSERT INTO transfers (transfer_id, customer_id, source_account_id, destination_account_id, amount_cents, currency)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    transfer_id,
+                    customer_id,
+                    source_account_id,
+                    destination_account_id,
+                    amount_cents,
+                    currency,
+                ),
+            )
+
         return {
-            "transfer_id": rec.transfer_id,
+            "transfer_id": transfer_id,
             "status": "completed",
-            "source_account_id": src.account_id,
-            "destination_account_id": dst.account_id,
-            "amount_cents": rec.amount_cents,
-            "currency": rec.currency,
-            "new_source_balance_cents": src.balance_cents,
+            "source_account_id": source_account_id,
+            "destination_account_id": destination_account_id,
+            "amount_cents": amount_cents,
+            "currency": currency,
+            "new_source_balance_cents": new_source_balance,
         }
+
